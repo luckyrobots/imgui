@@ -7520,7 +7520,10 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             ImDrawList* bg_draw_list = window->DockIsActive ? window->DockNode->HostWindow->DrawList : window->DrawList;
             if (window->DockIsActive || (flags & ImGuiWindowFlags_DockNodeHost))
                 bg_draw_list->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_BG);
-            bg_draw_list->AddRectFilled(window->Pos + ImVec2(0, window->TitleBarHeight), window->Pos + window->Size, bg_col, window_rounding, (flags & ImGuiWindowFlags_NoTitleBar) ? 0 : ImDrawFlags_RoundCornersBottom);
+            // [Hazel] Docked panel body sits under the tab bar — always round bottom corners only.
+            ImDrawFlags bg_round_flags = window->DockIsActive ? ImDrawFlags_RoundCornersBottom
+                : ((flags & ImGuiWindowFlags_NoTitleBar) ? 0 : ImDrawFlags_RoundCornersBottom);
+            bg_draw_list->AddRectFilled(window->Pos + ImVec2(0, window->TitleBarHeight), window->Pos + window->Size, bg_col, window_rounding, bg_round_flags);
             if (window->DockIsActive || (flags & ImGuiWindowFlags_DockNodeHost))
                 bg_draw_list->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_FG);
         }
@@ -8246,7 +8249,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
         // Lock window rounding for the frame (so that altering them doesn't cause inconsistencies)
         // Large values tend to lead to variety of artifacts and are not recommended.
-        if (window->ViewportOwned || window->DockIsActive)
+        // [Hazel] Keep WindowRounding for docked panels so bottom corners can match the tab-bar radius.
+        // Viewport-owned windows still force 0 (multi-viewport edge artifacts).
+        if (window->ViewportOwned)
             window->WindowRounding = 0.0f;
         else
             window->WindowRounding = (flags & ImGuiWindowFlags_ChildWindow) ? style.ChildRounding : ((flags & ImGuiWindowFlags_Popup) && !(flags & ImGuiWindowFlags_Modal)) ? style.PopupRounding : style.WindowRounding;
@@ -18695,6 +18700,49 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
                 node->HostWindow->DrawList->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_BG);
                 node->HostWindow->DrawList->AddRectFilled(bg_rect.Min, bg_rect.Max, node->LastBgColor, node->HostWindow->WindowRounding, bg_rounding_flags);
             }
+
+    // [Hazel] Mask square content that paints past the rounded bottom corners of docked panels.
+    // Uses DockingEmptyBg (workspace) so the gap / shell behind panels reads cleanly.
+    const float rounding = g.Style.WindowRounding;
+    if (rounding > 0.0f)
+    {
+        const ImU32 mask_col = GetColorU32(ImGuiCol_DockingEmptyBg);
+        for (int n = 0; n < dc->Nodes.Data.Size; n++)
+        {
+            ImGuiDockNode* node = (ImGuiDockNode*)dc->Nodes.Data[n].val_p;
+            if (!node || node->LastFrameActive != g.FrameCount || !node->IsVisible || !node->HostWindow || !node->IsLeafNode())
+                continue;
+            ImGuiWindow* window = node->VisibleWindow;
+            if (!window || !window->DockIsActive)
+                continue;
+
+            const ImRect body(window->Pos + ImVec2(0.0f, window->TitleBarHeight), window->Pos + window->Size);
+            float r = ImMin(rounding, ImMin(body.GetWidth(), body.GetHeight()) * 0.5f);
+            if (r <= 0.0f)
+                continue;
+
+            ImDrawList* dl = node->HostWindow->DrawList;
+            dl->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_FG);
+
+            // Clockwise corner wedges (outside the rounded rect) in workspace colour.
+            {
+                ImVec2 center = ImVec2(body.Min.x + r, body.Max.y - r);
+                dl->PathClear();
+                dl->PathLineTo(ImVec2(body.Min.x, body.Max.y));
+                dl->PathLineTo(ImVec2(body.Min.x, body.Max.y - r));
+                dl->PathArcTo(center, r, IM_PI, IM_PI * 0.5f);
+                dl->PathFillConvex(mask_col);
+            }
+            {
+                ImVec2 center = ImVec2(body.Max.x - r, body.Max.y - r);
+                dl->PathClear();
+                dl->PathLineTo(ImVec2(body.Max.x, body.Max.y));
+                dl->PathLineTo(ImVec2(body.Max.x - r, body.Max.y));
+                dl->PathArcTo(center, r, IM_PI * 0.5f, 0.0f);
+                dl->PathFillConvex(mask_col);
+            }
+        }
+    }
 }
 
 ImGuiDockNode* ImGui::DockContextFindNodeByID(ImGuiContext* ctx, ImGuiID id)
@@ -20191,8 +20239,8 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     if (is_focused)
         node->LastFrameFocused = g.FrameCount;
     ImU32 title_bar_col = GetColorU32(host_window->Collapsed ? ImGuiCol_TitleBgCollapsed : is_focused ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBg);
-    ImDrawFlags rounding_flags = CalcRoundingFlagsForRectInRect(title_bar_rect, host_window->Rect(), g.Style.DockingSeparatorSize);
-    host_window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, host_window->WindowRounding, rounding_flags);
+    // [Hazel] Tab-bar fill uses WindowRounding (12); individual tabs use TabRounding (6).
+    host_window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, style.WindowRounding, ImDrawFlags_RoundCornersTop);
 
     // Docking/Collapse button
     if (has_window_menu_button)
@@ -20241,7 +20289,7 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     ImGuiTabBarFlags tab_bar_flags = ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_AutoSelectNewTabs; // | ImGuiTabBarFlags_NoTabListScrollingButtons);
     tab_bar_flags |= ImGuiTabBarFlags_SaveSettings | ImGuiTabBarFlags_DockNode;
     tab_bar_flags |= ImGuiTabBarFlags_FittingPolicyMixed; // Enforce default policy. Since 1.92.2 this is now reasonable. May expose later if needed. (#8800, #3421)
-    tab_bar_flags |= ImGuiTabBarFlags_DrawSelectedOverline;
+    // [Hazel] Flat tabs — no selected overline (underline is a fixed TabBarBorder).
     if (!host_window->Collapsed && is_focused)
         tab_bar_flags |= ImGuiTabBarFlags_IsFocused;
     tab_bar->ID = GetID("#TabBar");
@@ -20454,12 +20502,11 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     ImRect r = ImRect(node->Pos.x, node->Pos.y, node->Pos.x + node->Size.x, node->Pos.y + g.FontSize + tab_padding_y * 2.0f);
     if (out_title_rect) { *out_title_rect = r; }
 
-    r.Min.x += style.WindowBorderSize;
+    // [Hazel] No left WindowBorderSize / FramePadding inset — first tab flush with tab-bar left edge.
     r.Max.x -= style.WindowBorderSize;
 
     float button_sz = g.FontSize;
     float button_y = r.Min.y + (r.GetHeight() - button_sz) * 0.5f;
-    r.Min.x += style.FramePadding.x;
     r.Max.x -= style.FramePadding.x;
     ImVec2 window_menu_button_pos = ImVec2(r.Min.x, button_y);
     if (node->HasCloseButton)
@@ -20473,8 +20520,10 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     }
     else if (node->HasWindowMenuButton && style.WindowMenuButtonPosition == ImGuiDir_Right)
     {
-        window_menu_button_pos = ImVec2(r.Max.x - button_sz, button_y);
-        r.Max.x -= button_sz + style.ItemInnerSpacing.x;
+        // [Hazel] Nudge dock menu button (HexBolt) 2px left.
+        constexpr float k_MenuButtonNudgeX = 2.0f;
+        window_menu_button_pos = ImVec2(r.Max.x - button_sz - k_MenuButtonNudgeX, button_y);
+        r.Max.x -= button_sz + k_MenuButtonNudgeX + style.ItemInnerSpacing.x;
     }
     if (out_tab_bar_rect) { *out_tab_bar_rect = r; }
     if (out_window_menu_button_pos) { *out_window_menu_button_pos = window_menu_button_pos; }
@@ -20483,7 +20532,8 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
 void ImGui::DockNodeCalcSplitRects(ImVec2& pos_old, ImVec2& size_old, ImVec2& pos_new, ImVec2& size_new, ImGuiDir dir, ImVec2 size_new_desired)
 {
     ImGuiContext& g = *GImGui;
-    const float dock_spacing = g.Style.ItemInnerSpacing.x;
+    // [Hazel] Match DockNodeTreeUpdatePosSize — gap between panels is DockingSeparatorSize.
+    const float dock_spacing = g.Style.DockingSeparatorSize;
     const ImGuiAxis axis = (dir == ImGuiDir_Left || dir == ImGuiDir_Right) ? ImGuiAxis_X : ImGuiAxis_Y;
     pos_new[axis ^ 1] = pos_old[axis ^ 1];
     size_new[axis ^ 1] = size_old[axis ^ 1];
@@ -21065,8 +21115,8 @@ void ImGui::DockNodeTreeUpdateSplitter(ImGuiDockNode* node)
             float cur_size_1 = child_1->Size[axis];
             float min_size_0 = resize_limits[0] - child_0->Pos[axis];
             float min_size_1 = child_1->Pos[axis] + child_1->Size[axis] - resize_limits[1];
-            ImU32 bg_col = GetColorU32(ImGuiCol_WindowBg);
-            if (SplitterBehavior(bb, GetID("##Splitter"), axis, &cur_size_0, &cur_size_1, min_size_0, min_size_1, g.WindowsBorderHoverPadding, WINDOWS_RESIZE_FROM_EDGES_FEEDBACK_TIMER, bg_col))
+            // [Hazel] bg_col=0 so idle gaps stay clear (workspace shows through).
+            if (SplitterBehavior(bb, GetID("##Splitter"), axis, &cur_size_0, &cur_size_1, min_size_0, min_size_1, g.WindowsBorderHoverPadding, WINDOWS_RESIZE_FROM_EDGES_FEEDBACK_TIMER, 0))
             {
                 if (touching_nodes[0].Size > 0 && touching_nodes[1].Size > 0)
                 {

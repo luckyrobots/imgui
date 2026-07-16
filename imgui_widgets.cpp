@@ -942,7 +942,18 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
 
     if (dock_node)
-        RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
+    {
+        // [Hazel] Optional custom dock-menu icon (e.g. HexBolt); fallback to stock hamburger arrow.
+        if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
+        {
+            ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
+            window->DrawList->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
+        }
+        else
+        {
+            RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
+        }
+    }
     else
         RenderArrow(window->DrawList, bb.Min, text_col, window->Collapsed ? ImGuiDir_Right : ImGuiDir_Down, 1.0f);
 
@@ -1823,10 +1834,22 @@ bool ImGui::SplitterBehavior(const ImRect& bb, ImGuiID id, ImGuiAxis axis, float
     }
 
     // Render at new position
-    if (bg_col & IM_COL32_A_MASK)
+    // [Hazel] Idle dock gaps stay clear (workspace shows through). Hover/active:
+    // 4px rounded fill + 2px inner border in panel colour (#1c1c1c).
+    const bool show_feedback = held || (hovered && g.HoveredIdTimer >= hover_visibility_delay);
+    if (show_feedback)
+    {
+        constexpr float k_SplitterRounding = 4.0f;
+        constexpr float k_SplitterInnerBorder = 3.0f;
+        const ImU32 col = GetColorU32(held ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
+        window->DrawList->AddRectFilled(bb_render.Min, bb_render.Max, col, k_SplitterRounding);
+        window->DrawList->AddRect(bb_render.Min, bb_render.Max, IM_COL32(0x1C, 0x1C, 0x1C, 255), k_SplitterRounding, 0, k_SplitterInnerBorder);
+    }
+    else if (bg_col & IM_COL32_A_MASK)
+    {
+        // Non-dock callers that pass a background still get an idle fill.
         window->DrawList->AddRectFilled(bb_render.Min, bb_render.Max, bg_col, 0.0f);
-    const ImU32 col = GetColorU32(held ? ImGuiCol_SeparatorActive : (hovered && g.HoveredIdTimer >= hover_visibility_delay) ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator);
-    window->DrawList->AddRectFilled(bb_render.Min, bb_render.Max, col, 0.0f);
+    }
 
     return held;
 }
@@ -9686,7 +9709,8 @@ bool    ImGui::BeginTabBarEx(ImGuiTabBar* tab_bar, const ImRect& tab_bar_bb, ImG
 
     // Draw separator
     // (it would be misleading to draw this in EndTabBar() suggesting that it may be drawn over tabs, as tab bar are appendable)
-    const ImU32 col = GetColorU32((flags & ImGuiTabBarFlags_IsFocused) ? ImGuiCol_TabSelected : ImGuiCol_TabDimmedSelected);
+    // [Hazel] Fixed chrome underline — do not track selected-tab colour (stock imgui used TabSelected here).
+    const ImU32 col = GetColorU32(ImGuiCol_Border);
     if (g.Style.TabBarBorderSize > 0.0f)
     {
         const float y = tab_bar->BarRect.Max.y;
@@ -10810,13 +10834,13 @@ ImVec2 ImGui::TabItemCalcSize(ImGuiWindow* window)
 
 void ImGui::TabItemBackground(ImDrawList* draw_list, const ImRect& bb, ImGuiTabItemFlags flags, ImU32 col)
 {
-    // While rendering tabs, we trim 1 pixel off the top of our bounding box so they can fit within a regular frame height while looking "detached" from it.
+    // [Hazel] Flat dock tabs sit flush with the tab bar (stock imgui trimmed 1px for a "detached" look).
     ImGuiContext& g = *GImGui;
     const float width = bb.GetWidth();
     IM_UNUSED(flags);
     IM_ASSERT(width > 0.0f);
     const float rounding = ImMax(0.0f, ImMin((flags & ImGuiTabItemFlags_Button) ? g.Style.FrameRounding : g.Style.TabRounding, width * 0.5f - 1.0f));
-    const float y1 = bb.Min.y + 1.0f;
+    const float y1 = bb.Min.y;
     const float y2 = bb.Max.y - g.Style.TabBarBorderSize;
     draw_list->PathLineTo(ImVec2(bb.Min.x, y2));
     draw_list->PathArcToFast(ImVec2(bb.Min.x + rounding, y1 + rounding), rounding, 6, 9);
