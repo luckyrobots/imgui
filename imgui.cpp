@@ -18934,7 +18934,8 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
         ImDrawList* dl = draw_window->DrawList;
         if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
         {
-            const ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
+            // Idle #666666, white on hover/held (SVG is authored white; tint multiplies).
+            const ImU32 tint = (held || hovered) ? IM_COL32(255, 255, 255, 255) : IM_COL32(0x66, 0x66, 0x66, 255);
             dl->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
         }
         else
@@ -20742,7 +20743,7 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     ImGuiContext& g = *GImGui;
     ImGuiStyle& style = g.Style;
 
-    // [Hazel] Fixed 28px panel tab/title chrome (1px border draws at the bottom edge).
+    // [Hazel] Fixed 28px panel tab/title chrome.
     constexpr float k_PanelTabBarHeight = 28.0f;
     ImRect r = ImRect(node->Pos.x, node->Pos.y, node->Pos.x + node->Size.x, node->Pos.y + k_PanelTabBarHeight);
     if (out_title_rect) { *out_title_rect = r; }

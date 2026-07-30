@@ -955,10 +955,11 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     ImU32 text_col = GetColorU32(ImGuiCol_Text);
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
 
-    // [Hazel] Prefer HexBolt for both docked tab bars and undocked title bars when configured.
+    // [Hazel] Prefer HexBolt/Hamburger for both docked tab bars and undocked title bars when configured.
     if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
     {
-        ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
+        // Idle #666666, white on hover/held (SVG is authored white; tint multiplies).
+        const ImU32 tint = (held || hovered) ? IM_COL32(255, 255, 255, 255) : IM_COL32(0x66, 0x66, 0x66, 255);
         window->DrawList->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
     }
     else if (dock_node)
