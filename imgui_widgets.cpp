@@ -967,7 +967,8 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     }
     else
     {
-        RenderArrow(window->DrawList, bb.Min, text_col, window->Collapsed ? ImGuiDir_Right : ImGuiDir_Down, 1.0f);
+        const float open_t = CalcOpenArrowAnim(id, !window->Collapsed);
+        RenderArrowRotated(window->DrawList, bb.Min, text_col, open_t * IM_PI * 0.5f, 1.0f);
     }
 
     // Switch to moving the window after mouse is moved beyond the initial drag threshold
@@ -2025,7 +2026,12 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
         ImU32 text_col = GetColorU32(ImGuiCol_Text);
         window->DrawList->AddRectFilled(ImVec2(value_x2, bb.Min.y), bb.Max, bg_col, style.FrameRounding, (w <= arrow_size) ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersRight);
         if (value_x2 + arrow_size - style.FramePadding.x <= bb.Max.x)
-            RenderArrow(window->DrawList, ImVec2(value_x2 + style.FramePadding.y, bb.Min.y + style.FramePadding.y), text_col, ImGuiDir_Down, 1.0f);
+        {
+            // Resting combo chevron points down (= collapsed chevron @ 90°). Animate toward up when popup is open.
+            const float open_t = CalcOpenArrowAnim(id, popup_open);
+            const float angle = IM_PI * 0.5f + open_t * IM_PI; // down -> up via left
+            RenderArrowRotated(window->DrawList, ImVec2(value_x2 + style.FramePadding.y, bb.Min.y + style.FramePadding.y), text_col, angle, 1.0f);
+        }
     }
     RenderFrameBorder(bb.Min, bb.Max, style.FrameRounding);
 
@@ -7104,7 +7110,11 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
             if (flags & ImGuiTreeNodeFlags_Bullet)
                 RenderBullet(window->DrawList, ImVec2(text_pos.x - text_offset_x * 0.60f, text_pos.y + g.FontSize * 0.5f), text_col);
             else if (!is_leaf)
-                RenderArrow(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y), text_col, is_open ? ((flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? ImGuiDir_Up : ImGuiDir_Down) : ImGuiDir_Right, 1.0f);
+            {
+                const float open_t = CalcOpenArrowAnim(id, is_open);
+                const float angle = (flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? (-open_t * IM_PI * 0.5f) : (open_t * IM_PI * 0.5f);
+                RenderArrowRotated(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y), text_col, angle, 1.0f);
+            }
             else // Leaf without bullet, left-adjusted text
                 text_pos.x -= text_offset_x - padding.x;
             if (flags & ImGuiTreeNodeFlags_ClipLabelForTrailingButton)
@@ -7126,7 +7136,11 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
             if (flags & ImGuiTreeNodeFlags_Bullet)
                 RenderBullet(window->DrawList, ImVec2(text_pos.x - text_offset_x * 0.5f, text_pos.y + g.FontSize * 0.5f), text_col);
             else if (!is_leaf)
-                RenderArrow(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y + g.FontSize * 0.15f), text_col, is_open ? ((flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? ImGuiDir_Up : ImGuiDir_Down) : ImGuiDir_Right, 0.70f);
+            {
+                const float open_t = CalcOpenArrowAnim(id, is_open);
+                const float angle = (flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? (-open_t * IM_PI * 0.5f) : (open_t * IM_PI * 0.5f);
+                RenderArrowRotated(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y), text_col, angle, 1.0f);
+            }
             if (g.LogEnabled)
                 LogSetNextTextDecoration(">", NULL);
         }

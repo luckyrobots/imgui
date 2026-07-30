@@ -5852,36 +5852,86 @@ begin:
 // - RenderColorRectWithAlphaCheckerboard()
 //-----------------------------------------------------------------------------
 
-// Render an arrow aimed to be aligned with text (p_min is a position in the same space text would be positioned). To e.g. denote expanded/collapsed state
-void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir dir, float scale)
+//-----------------------------------------------------------------------------
+
+// Rounded chevron from LuckyEditor icon spec (24x24 viewBox), facing right at angle 0.
+// Positive angle_rad rotates clockwise in screen space (Y-down): +pi/2 = down, +pi = left, +3pi/2 = up.
+static void RenderChevronFilled(ImDrawList* draw_list, ImVec2 pos, ImU32 col, float scale, float angle_rad)
 {
     const float h = draw_list->_Data->FontSize * 1.00f;
-    float r = h * 0.40f * scale;
-    ImVec2 center = pos + ImVec2(h * 0.50f, h * 0.50f * scale);
+    const float s = (h * scale) / 24.0f;
+    // Keep the same anchor as the legacy triangle arrow (center at pos + h * 0.5 * scale).
+    constexpr float k_CenterX = 12.9536f;
+    constexpr float k_CenterY = 12.0645f;
+    const ImVec2 center(pos.x + h * 0.50f, pos.y + h * 0.50f * scale);
+    const float ca = ImCos(angle_rad);
+    const float sa = ImSin(angle_rad);
+    const auto P = [&](float x, float y) -> ImVec2
+    {
+        const float lx = (x - k_CenterX) * s;
+        const float ly = (y - k_CenterY) * s;
+        return ImVec2(center.x + lx * ca - ly * sa, center.y + lx * sa + ly * ca);
+    };
 
-    ImVec2 a, b, c;
+    draw_list->PathClear();
+    draw_list->PathLineTo(P(16.6689f, 12.0645f));
+    draw_list->PathBezierCubicCurveTo(P(16.6689f, 12.2331f), P(16.6348f, 12.3903f), P(16.5664f, 12.5361f));
+    draw_list->PathBezierCubicCurveTo(P(16.5026f, 12.6774f), P(16.4001f, 12.8164f), P(16.2588f, 12.9531f));
+    draw_list->PathLineTo(P(11.0977f, 18.0117f));
+    draw_list->PathBezierCubicCurveTo(P(10.888f, 18.2214f), P(10.6328f, 18.3262f), P(10.332f, 18.3262f));
+    draw_list->PathBezierCubicCurveTo(P(10.1361f, 18.3262f), P(9.95378f, 18.2760f), P(9.78516f, 18.1758f));
+    draw_list->PathBezierCubicCurveTo(P(9.61654f, 18.0801f), P(9.48210f, 17.9502f), P(9.38184f, 17.7861f));
+    draw_list->PathBezierCubicCurveTo(P(9.28613f, 17.6221f), P(9.23828f, 17.4398f), P(9.23828f, 17.2393f));
+    draw_list->PathBezierCubicCurveTo(P(9.23828f, 16.9385f), P(9.35449f, 16.6696f), P(9.58691f, 16.4326f));
+    draw_list->PathLineTo(P(14.0918f, 12.0576f));
+    draw_list->PathLineTo(P(9.58691f, 7.68945f));
+    draw_list->PathBezierCubicCurveTo(P(9.35449f, 7.46159f), P(9.23828f, 7.19499f), P(9.23828f, 6.88965f));
+    draw_list->PathBezierCubicCurveTo(P(9.23828f, 6.68913f), P(9.28613f, 6.50684f), P(9.38184f, 6.34277f));
+    draw_list->PathBezierCubicCurveTo(P(9.48210f, 6.17871f), P(9.61654f, 6.04883f), P(9.78516f, 5.95312f));
+    draw_list->PathBezierCubicCurveTo(P(9.95378f, 5.85286f), P(10.1361f, 5.80273f), P(10.3320f, 5.80273f));
+    draw_list->PathBezierCubicCurveTo(P(10.6328f, 5.80273f), P(10.8880f, 5.90527f), P(11.0977f, 6.11035f));
+    draw_list->PathLineTo(P(16.2588f, 11.1689f));
+    draw_list->PathBezierCubicCurveTo(P(16.4001f, 11.3057f), P(16.5026f, 11.4469f), P(16.5664f, 11.5928f));
+    draw_list->PathBezierCubicCurveTo(P(16.6302f, 11.7340f), P(16.6644f, 11.8913f), P(16.6689f, 12.0645f));
+    draw_list->PathFillConvex(col);
+}
+
+void ImGui::RenderArrowRotated(ImDrawList* draw_list, ImVec2 pos, ImU32 col, float angle_rad, float scale)
+{
+    RenderChevronFilled(draw_list, pos, col, scale, angle_rad);
+}
+
+// Render an arrow aimed to be aligned with text (p_min is a position in the same space text would be positioned). To e.g. denote expanded/collapsed state.
+// All directions use the same right-facing chevron glyph, rotated in 90° steps.
+void ImGui::RenderArrow(ImDrawList* draw_list, ImVec2 pos, ImU32 col, ImGuiDir dir, float scale)
+{
+    float angle = 0.0f;
     switch (dir)
     {
-    case ImGuiDir_Up:
-    case ImGuiDir_Down:
-        if (dir == ImGuiDir_Up) r = -r;
-        a = ImVec2(+0.000f, +0.750f) * r;
-        b = ImVec2(-0.866f, -0.750f) * r;
-        c = ImVec2(+0.866f, -0.750f) * r;
-        break;
-    case ImGuiDir_Left:
-    case ImGuiDir_Right:
-        if (dir == ImGuiDir_Left) r = -r;
-        a = ImVec2(+0.750f, +0.000f) * r;
-        b = ImVec2(-0.750f, +0.866f) * r;
-        c = ImVec2(-0.750f, -0.866f) * r;
-        break;
+    case ImGuiDir_Right: angle = 0.0f; break;
+    case ImGuiDir_Down:  angle = IM_PI * 0.5f; break;
+    case ImGuiDir_Left:  angle = IM_PI; break;
+    case ImGuiDir_Up:    angle = IM_PI * 1.5f; break;
     case ImGuiDir_None:
-    case ImGuiDir_COUNT:
-        IM_ASSERT(0);
-        break;
+    case ImGuiDir_COUNT: IM_ASSERT(0); break;
     }
-    draw_list->AddTriangleFilled(center + a, center + b, center + c, col);
+    RenderChevronFilled(draw_list, pos, col, scale, angle);
+}
+
+// Smooth [0,1] open amount for collapse chevrons. 0 = collapsed (right), 1 = expanded (rotated 90°).
+float ImGui::CalcOpenArrowAnim(ImGuiID id, bool open, float duration_sec)
+{
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = g.CurrentWindow;
+    const ImGuiID key = ImHashStr("##OpenArrowAnim", 0, id);
+    float* p_t = window->DC.StateStorage->GetFloatRef(key, open ? 1.0f : 0.0f);
+    const float target = open ? 1.0f : 0.0f;
+    if (*p_t != target)
+    {
+        const float speed = (duration_sec > 0.0001f) ? (1.0f / duration_sec) : 1000.0f;
+        *p_t = ImLinearSweep(*p_t, target, g.IO.DeltaTime * speed);
+    }
+    return *p_t;
 }
 
 void ImGui::RenderBullet(ImDrawList* draw_list, ImVec2 pos, ImU32 col)
