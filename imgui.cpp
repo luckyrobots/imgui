@@ -5035,6 +5035,29 @@ bool ImGui::ItemHoverable(const ImRect& bb, ImGuiID id, ImGuiItemFlags item_flag
     if (!IsMouseHoveringRect(bb.Min, bb.Max))
         return false;
 
+    // [Hazel] Hidden-tab-bar HexBolt owns the top-right menu rect — don't let panel
+    // content (e.g. File Tree selection rows) steal hover/clicks underneath it.
+    // Rect math mirrors DockNodeCalcTabBarLayout (28px chrome, right menu + 2px nudge).
+    if (window->DockIsActive && window->DockNode
+        && window->DockNode->IsHiddenTabBar() && !window->DockNode->IsNoTabBar()
+        && (window->DockNode->MergedFlags & ImGuiDockNodeFlags_NoWindowMenuButton) == 0
+        && g.Style.WindowMenuButtonPosition == ImGuiDir_Right)
+    {
+        ImGuiDockNode* node = window->DockNode;
+        constexpr float k_PanelTabBarHeight = 28.0f;
+        constexpr float k_MenuButtonNudgeX = 2.0f;
+        const float button_sz = g.FontSize;
+        const float button_y = node->Pos.y + (k_PanelTabBarHeight - button_sz) * 0.5f;
+        float right = node->Pos.x + node->Size.x - g.Style.WindowBorderSize - g.Style.FramePadding.x;
+        if (node->HasCloseButton)
+            right -= button_sz + g.Style.ItemInnerSpacing.x;
+        const ImVec2 menu_pos(right - button_sz - k_MenuButtonNudgeX, button_y);
+        ImRect hex_bb(menu_pos, menu_pos + ImVec2(button_sz, button_sz));
+        hex_bb.Expand(3.0f);
+        if (hex_bb.Contains(g.IO.MousePos) && id != DockNodeGetWindowMenuButtonId(node))
+            return false;
+    }
+
     if (g.HoveredId != 0 && g.HoveredId != id && !g.HoveredIdAllowOverlap)
         return false;
     if (g.ActiveId != 0 && g.ActiveId != id && !g.ActiveIdAllowOverlap)
@@ -7262,10 +7285,7 @@ static int ImGui::UpdateWindowManualResize(ImGuiWindow* window, int* border_hove
             CalcResizePosSizeFromAnyCorner(window, corner_target, def.CornerPosN, &pos_target, &size_target);
         }
 
-        // Only lower-left grip is visible before hovering/activating
-        const bool resize_grip_visible = held || hovered || (resize_grip_n == 0 && (window->Flags & ImGuiWindowFlags_ChildWindow) == 0);
-        if (resize_grip_visible)
-            resize_grip_col[resize_grip_n] = GetColorU32(held ? ImGuiCol_ResizeGripActive : hovered ? ImGuiCol_ResizeGripHovered : ImGuiCol_ResizeGrip);
+        // [Hazel] No resize-grip glyph — corner resize still works via hit-test / cursor above.
     }
 
     int resize_border_mask = 0x00;
@@ -7370,7 +7390,7 @@ static int ImGui::UpdateWindowManualResize(ImGuiWindow* window, int* border_hove
             g.NavWindowingAccumDeltaSize = ImMax(g.NavWindowingAccumDeltaSize, clamp_rect.Min - window->Pos - window->Size); // We need Pos+Size >= clmap_rect.Min, so Size >= clmap_rect.Min - Pos, so size_delta >= clmap_rect.Min - window->Pos - window->Size
             g.NavWindowingToggleLayer = false;
             g.NavHighlightItemUnderNav = true;
-            resize_grip_col[0] = GetColorU32(ImGuiCol_ResizeGripActive);
+            // [Hazel] Skip grip glyph while nav-resizing (same as mouse path).
             ImVec2 accum_floored = ImTrunc(g.NavWindowingAccumDeltaSize);
             if (accum_floored.x != 0.0f || accum_floored.y != 0.0f)
             {
@@ -7520,10 +7540,23 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             ImDrawList* bg_draw_list = window->DockIsActive ? window->DockNode->HostWindow->DrawList : window->DrawList;
             if (window->DockIsActive || (flags & ImGuiWindowFlags_DockNodeHost))
                 bg_draw_list->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_BG);
-            // [Hazel] Docked panel body sits under the tab bar — always round bottom corners only.
-            ImDrawFlags bg_round_flags = window->DockIsActive ? ImDrawFlags_RoundCornersBottom
-                : ((flags & ImGuiWindowFlags_NoTitleBar) ? 0 : ImDrawFlags_RoundCornersBottom);
-            bg_draw_list->AddRectFilled(window->Pos + ImVec2(0, window->TitleBarHeight), window->Pos + window->Size, bg_col, window_rounding, bg_round_flags);
+            // [Hazel] Docked panel body under a visible tab bar: round bottom only.
+            // Hidden / no tab bar: the window fills the node — round all corners.
+            ImDrawFlags bg_round_flags = ImDrawFlags_RoundCornersBottom;
+            if (window->DockIsActive)
+            {
+                if (window->DockNode && (window->DockNode->IsHiddenTabBar() || window->DockNode->IsNoTabBar()))
+                    bg_round_flags = ImDrawFlags_RoundCornersAll;
+            }
+            else if (flags & ImGuiWindowFlags_NoTitleBar)
+            {
+                bg_round_flags = 0;
+            }
+            const ImVec2 bg_min = (window->DockIsActive && window->DockNode
+                && (window->DockNode->IsHiddenTabBar() || window->DockNode->IsNoTabBar()))
+                ? window->Pos
+                : window->Pos + ImVec2(0, window->TitleBarHeight);
+            bg_draw_list->AddRectFilled(bg_min, window->Pos + window->Size, bg_col, window_rounding, bg_round_flags);
             if (window->DockIsActive || (flags & ImGuiWindowFlags_DockNodeHost))
                 bg_draw_list->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_FG);
         }
@@ -7539,6 +7572,15 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             if (window->ViewportOwned)
                 title_bar_col |= IM_COL32_A_MASK; // No alpha
             window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, window_rounding, ImDrawFlags_RoundCornersTop);
+            // [Hazel] 1px bottom border on floating panel title bars (#151515 via ImGuiCol_Border).
+            if (style.TabBarBorderSize > 0.0f)
+            {
+                const float y = title_bar_rect.Max.y;
+                window->DrawList->AddRectFilled(
+                    ImVec2(title_bar_rect.Min.x, y - style.TabBarBorderSize),
+                    ImVec2(title_bar_rect.Max.x, y),
+                    GetColorU32(ImGuiCol_Border));
+            }
         }
 
         // Menu bar
@@ -7551,26 +7593,8 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
                 window->DrawList->AddLine(menu_bar_rect.GetBL() + ImVec2(window_border_size * 0.5f, 0.0f), menu_bar_rect.GetBR() - ImVec2(window_border_size * 0.5f, 0.0f), GetColorU32(ImGuiCol_Border), style.FrameBorderSize);
         }
 
-        // Docking: Unhide tab bar (small triangle in the corner), drag from small triangle to quickly undock
-        ImGuiDockNode* node = window->DockNode;
-        if (window->DockIsActive && node->IsHiddenTabBar() && !node->IsNoTabBar())
-        {
-            float unhide_sz_draw = ImTrunc(g.FontSize * 0.70f);
-            float unhide_sz_hit = ImTrunc(g.FontSize * 0.55f);
-            ImVec2 p = node->Pos;
-            ImRect r(p, p + ImVec2(unhide_sz_hit, unhide_sz_hit));
-            ImGuiID unhide_id = window->GetID("#UNHIDE");
-            KeepAliveID(unhide_id);
-            bool hovered, held;
-            if (ButtonBehavior(r, unhide_id, &hovered, &held, ImGuiButtonFlags_FlattenChildren))
-                node->WantHiddenTabBarToggle = true;
-            else if (held && IsMouseDragging(0))
-                StartMouseMovingWindowOrNode(window, node, true); // Undock from tab-bar triangle = same as window/collapse menu button
-
-            // FIXME-DOCK: Ideally we'd use ImGuiCol_TitleBgActive/ImGuiCol_TitleBg here, but neither is guaranteed to be visible enough at this sort of size..
-            ImU32 col = GetColorU32(((held && hovered) || (node->IsFocused && !hovered)) ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
-            window->DrawList->AddTriangleFilled(p, p + ImVec2(unhide_sz_draw, 0.0f), p + ImVec2(0.0f, unhide_sz_draw), col);
-        }
+        // [Hazel] Stock corner triangle unhide removed — when HiddenTabBar, HexBolt stays in the
+        // normal WindowMenuButton position (see DockNodeUpdateTabBar) and offers "Show tab bar".
 
         // Scrollbars
         if (window->ScrollbarX)
@@ -7613,6 +7637,10 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
 
     const bool has_close_button = (p_open != NULL);
     const bool has_collapse_button = !(flags & ImGuiWindowFlags_NoCollapse) && (style.WindowMenuButtonPosition != ImGuiDir_None);
+    // [Hazel] Floating panels: Close lives in the HexBolt/window menu (same as docked tabs),
+    // so the title bar shows a single right-side icon with Collapse + Close.
+    const bool close_in_menu = has_collapse_button && has_close_button;
+    const bool show_title_close_button = has_close_button && !close_in_menu;
 
     // Close & Collapse button are on the Menu NavLayer and don't default focus (unless there's nothing else on that layer)
     // FIXME-NAV: Might want (or not?) to set the equivalent of ImGuiButtonFlags_NoNavFocus so that mouse clicks on standard title bar items don't necessarily set nav/keyboard ref?
@@ -7622,34 +7650,75 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
 
     // Layout buttons
     // FIXME: Would be nice to generalize the subtleties expressed here into reusable code.
-    float pad_l = style.FramePadding.x;
+    // [Hazel] 10px left pad before floating panel title text.
+    constexpr float k_FloatingTitlePadL = 10.0f;
+    // Match docked HexBolt right inset: DockSpace forces FramePadding.x=5 + k_MenuButtonNudgeX=2.
+    constexpr float k_FloatingMenuButtonPadX = 5.0f;
+    constexpr float k_FloatingMenuButtonNudgeX = 2.0f;
+    constexpr float k_CloseIconSize = 16.0f;
+    float pad_l = k_FloatingTitlePadL;
     float pad_r = style.FramePadding.x;
-    float button_sz = g.FontSize;
+    const bool use_close_texture = (g.IO.TabCloseButtonTexture.GetTexID() != ImTextureID_Invalid);
+    const float close_sz = use_close_texture ? k_CloseIconSize : g.FontSize;
+    const float collapse_sz = g.FontSize;
+    // [Hazel] Vertically center collapse/close in the fixed 28px title bar.
+    const float close_button_y = title_bar_rect.Min.y + (title_bar_rect.GetHeight() - close_sz) * 0.5f;
+    const float collapse_button_y = title_bar_rect.Min.y + (title_bar_rect.GetHeight() - collapse_sz) * 0.5f;
     ImVec2 close_button_pos;
     ImVec2 collapse_button_pos;
-    if (has_close_button)
+    if (show_title_close_button)
     {
-        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_r += button_sz + style.ItemInnerSpacing.x;
+        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - close_sz, close_button_y);
+        pad_r += close_sz + style.ItemInnerSpacing.x;
     }
     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
     {
-        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_r += button_sz + style.ItemInnerSpacing.x;
+        const float menu_right_inset = k_FloatingMenuButtonPadX + k_FloatingMenuButtonNudgeX;
+        collapse_button_pos = ImVec2(title_bar_rect.Max.x - menu_right_inset - collapse_sz, collapse_button_y);
+        pad_r = ImMax(pad_r, menu_right_inset + collapse_sz + style.ItemInnerSpacing.x);
     }
     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Left)
     {
-        collapse_button_pos = ImVec2(title_bar_rect.Min.x + pad_l, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_l += button_sz + style.ItemInnerSpacing.x;
+        collapse_button_pos = ImVec2(title_bar_rect.Min.x + pad_l, collapse_button_y);
+        pad_l += collapse_sz + style.ItemInnerSpacing.x;
     }
 
-    // Collapse button (submitting first so it gets priority when choosing a navigation init fallback)
-    if (has_collapse_button)
-        if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos, NULL))
-            window->WantCollapseToggle = true; // Defer actual collapsing to next frame as we are too far in the Begin() function
+    // [Hazel] Floating HexBolt menu — BeginPopup before OpenPopup so an already-open menu draws this frame.
+    if (close_in_menu)
+    {
+        if (style.WindowMenuButtonPosition == ImGuiDir_Right)
+            SetNextWindowPos(ImVec2(title_bar_rect.Max.x, title_bar_rect.Max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+        else
+            SetNextWindowPos(ImVec2(title_bar_rect.Min.x, title_bar_rect.Max.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
 
-    // Close button
-    if (has_close_button)
+        ImVec4 popupBg = style.Colors[ImGuiCol_PopupBg];
+        popupBg.w = 1.0f;
+        PushStyleColor(ImGuiCol_PopupBg, popupBg);
+        if (BeginPopup("#WindowMenu"))
+        {
+            if (MenuItem("Collapse", nullptr, window->Collapsed))
+                window->WantCollapseToggle = true;
+            if (MenuItem("Close"))
+                *p_open = false;
+            EndPopup();
+        }
+        PopStyleColor();
+    }
+
+    // Collapse / window-menu button (submitting first so it gets priority when choosing a navigation init fallback)
+    if (has_collapse_button)
+    {
+        if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos, NULL))
+        {
+            if (close_in_menu)
+                OpenPopup("#WindowMenu");
+            else
+                window->WantCollapseToggle = true; // Defer actual collapsing to next frame as we are too far in the Begin() function
+        }
+    }
+
+    // Close button (only when there is no HexBolt/window menu to host it)
+    if (show_title_close_button)
     {
         ImGuiItemFlags backup_item_flags = g.CurrentItemFlags;
         g.CurrentItemFlags |= ImGuiItemFlags_NoFocus;
@@ -7663,12 +7732,13 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
 
     // Title bar text (with: horizontal alignment, avoiding collapse/close button, optional "unsaved document" marker)
     // FIXME: Refactor text alignment facilities along with RenderText helpers, this is WAY too much messy code..
-    const float marker_size_x = (flags & ImGuiWindowFlags_UnsavedDocument) ? button_sz * 0.80f : 0.0f;
+    const float marker_size_x = (flags & ImGuiWindowFlags_UnsavedDocument) ? close_sz * 0.80f : 0.0f;
     const ImVec2 text_size = CalcTextSize(name, NULL, true) + ImVec2(marker_size_x, 0.0f);
 
     // As a nice touch we try to ensure that centered title text doesn't get affected by visibility of Close/Collapse button,
     // while uncentered title text will still reach edges correctly.
-    if (pad_l > style.FramePadding.x)
+    // [Hazel] Keep exact 10px left pad when there is no left-side button (menu/close live on the right).
+    if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Left && pad_l > k_FloatingTitlePadL)
         pad_l += g.Style.ItemInnerSpacing.x;
     if (pad_r > style.FramePadding.x)
         pad_r += g.Style.ItemInnerSpacing.x;
@@ -8074,8 +8144,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Lock menu offset so size calculation can use it as menu-bar windows need a minimum size.
         window->DC.MenuBarOffset.x = ImMax(ImMax(window->WindowPadding.x, style.ItemSpacing.x), g.NextWindowData.MenuBarOffsetMinVal.x);
         window->DC.MenuBarOffset.y = g.NextWindowData.MenuBarOffsetMinVal.y;
-        const float title_bar_padding = (window->DockIsActive) ? 8.0f : g.Style.FramePadding.y;
-        window->TitleBarHeight = (flags & ImGuiWindowFlags_NoTitleBar) ? 0.0f : g.FontSize + title_bar_padding * 2.0f;
+        // [Hazel] Docked and floating panel chrome share a fixed 28px title/tab height.
+        constexpr float k_PanelTitleBarHeight = 28.0f;
+        window->TitleBarHeight = (flags & ImGuiWindowFlags_NoTitleBar) ? 0.0f : k_PanelTitleBarHeight;
         window->MenuBarHeight = (flags & ImGuiWindowFlags_MenuBar) ? window->DC.MenuBarOffset.y + g.FontSize + g.Style.FramePadding.y * 2.0f : 0.0f;
         window->FontRefSize = g.FontSize; // Lock this to discourage calling window->CalcFontSize() outside of current window.
 
@@ -8360,7 +8431,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
             if (window->ScrollbarX && !window->ScrollbarY)
                 window->ScrollbarY = (needed_size_from_last_frame.y > size_y_for_scrollbars - style.ScrollbarSize) && !(flags & ImGuiWindowFlags_NoScrollbar);
-            window->ScrollbarSizes = ImVec2(window->ScrollbarY ? style.ScrollbarSize : 0.0f, window->ScrollbarX ? style.ScrollbarSize : 0.0f);
+            // [Hazel] Vertical scrollbar reserves thumb width + 4px right inset (see GetWindowScrollbarRect).
+            constexpr float k_ScrollbarEdgeInset = 4.0f;
+            window->ScrollbarSizes = ImVec2(window->ScrollbarY ? style.ScrollbarSize + k_ScrollbarEdgeInset : 0.0f, window->ScrollbarX ? style.ScrollbarSize : 0.0f);
 
             // Amend the partially filled window->DecorationXXX values.
             window->DecoOuterSizeX2 += window->ScrollbarSizes.x;
@@ -8404,7 +8477,12 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Note that if our window is collapsed we will end up with an inverted (~null) clipping rectangle which is the correct behavior.
         // Affected by window/frame border size. Used by:
         // - Begin() initial clip rect
-        float top_border_size = (((flags & ImGuiWindowFlags_MenuBar) || !(flags & ImGuiWindowFlags_NoTitleBar)) ? style.FrameBorderSize : window->WindowBorderSize);
+        // [Hazel] Docked windows do not draw the FrameBorder under the title/tab bar
+        // (see RenderWindowOuterBorders: skipped when DockIsActive). Using FrameBorderSize
+        // here still inset InnerClipRect by 0.5–1px and left a visible strip of host/workspace
+        // colour above viewport content. Match the non-drawing path: no top border inset when docked.
+        float top_border_size = window->DockIsActive ? 0.0f
+            : (((flags & ImGuiWindowFlags_MenuBar) || !(flags & ImGuiWindowFlags_NoTitleBar)) ? style.FrameBorderSize : window->WindowBorderSize);
 
         // Try to match the fact that our border is drawn centered over the window rectangle, rather than inner.
         // This is why we do a *0.5f here. We don't currently even technically support large values for WindowBorderSize,
@@ -18701,8 +18779,11 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
                 node->HostWindow->DrawList->AddRectFilled(bg_rect.Min, bg_rect.Max, node->LastBgColor, node->HostWindow->WindowRounding, bg_rounding_flags);
             }
 
-    // [Hazel] Mask square content that paints past the rounded bottom corners of docked panels.
+    // [Hazel] Mask square content that paints past the rounded corners of docked panels.
     // Uses DockingEmptyBg (workspace) so the gap / shell behind panels reads cleanly.
+    // Drawn on the frontmost window in each panel hierarchy (above BeginChild content) —
+    // not the viewport foreground, so File/Edit/View menus and other popups stay on top.
+    // Top corners are masked when the tab bar is hidden (otherwise the tab bar provides the radius).
     const float rounding = g.Style.WindowRounding;
     if (rounding > 0.0f)
     {
@@ -18716,32 +18797,155 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
             if (!window || !window->DockIsActive)
                 continue;
 
-            const ImRect body(window->Pos + ImVec2(0.0f, window->TitleBarHeight), window->Pos + window->Size);
+            const bool hide_tab_bar = node->IsHiddenTabBar() || node->IsNoTabBar();
+            const ImRect body = hide_tab_bar
+                ? ImRect(window->Pos, window->Pos + window->Size)
+                : ImRect(window->Pos + ImVec2(0.0f, window->TitleBarHeight), window->Pos + window->Size);
             float r = ImMin(rounding, ImMin(body.GetWidth(), body.GetHeight()) * 0.5f);
             if (r <= 0.0f)
                 continue;
 
-            ImDrawList* dl = node->HostWindow->DrawList;
-            dl->ChannelsSetCurrent(DOCKING_HOST_DRAW_CHANNEL_FG);
+            // Same stacking rule as HexBolt: deepest covering child draws above panel content,
+            // but still under root-level popups (menus).
+            auto find_draw_window = [&](const ImVec2& p) -> ImGuiWindow*
+            {
+                ImGuiWindow* w = window;
+                if (!IsWindowActiveAndVisible(w) || !w->Rect().Contains(p))
+                    return window;
+                for (;;)
+                {
+                    ImGuiWindow* next = NULL;
+                    for (int c = w->DC.ChildWindows.Size - 1; c >= 0; c--)
+                    {
+                        ImGuiWindow* child = w->DC.ChildWindows[c];
+                        if (IsWindowActiveAndVisible(child) && child->Rect().Contains(p))
+                        {
+                            next = child;
+                            break;
+                        }
+                    }
+                    if (!next)
+                        break;
+                    w = next;
+                }
+                return w;
+            };
 
-            // Clockwise corner wedges (outside the rounded rect) in workspace colour.
+            auto fill_corner = [&](const ImVec2& sample, const ImVec2& corner, const ImVec2& edge, const ImVec2& center, float a0, float a1)
             {
-                ImVec2 center = ImVec2(body.Min.x + r, body.Max.y - r);
+                ImDrawList* dl = find_draw_window(sample)->DrawList;
+                dl->PushClipRect(body.Min, body.Max, false);
                 dl->PathClear();
-                dl->PathLineTo(ImVec2(body.Min.x, body.Max.y));
-                dl->PathLineTo(ImVec2(body.Min.x, body.Max.y - r));
-                dl->PathArcTo(center, r, IM_PI, IM_PI * 0.5f);
+                dl->PathLineTo(corner);
+                dl->PathLineTo(edge);
+                dl->PathArcTo(center, r, a0, a1);
                 dl->PathFillConvex(mask_col);
+                dl->PopClipRect();
+            };
+
+            // Corner wedges (outside the rounded rect) in workspace colour.
+            if (hide_tab_bar)
+            {
+                fill_corner(ImVec2(body.Min.x + 1.0f, body.Min.y + 1.0f),
+                    ImVec2(body.Min.x, body.Min.y), ImVec2(body.Min.x, body.Min.y + r),
+                    ImVec2(body.Min.x + r, body.Min.y + r), IM_PI, IM_PI * 1.5f);
+                fill_corner(ImVec2(body.Max.x - 1.0f, body.Min.y + 1.0f),
+                    ImVec2(body.Max.x, body.Min.y), ImVec2(body.Max.x - r, body.Min.y),
+                    ImVec2(body.Max.x - r, body.Min.y + r), -IM_PI * 0.5f, 0.0f);
             }
+            fill_corner(ImVec2(body.Min.x + 1.0f, body.Max.y - 1.0f),
+                ImVec2(body.Min.x, body.Max.y), ImVec2(body.Min.x, body.Max.y - r),
+                ImVec2(body.Min.x + r, body.Max.y - r), IM_PI, IM_PI * 0.5f);
+            fill_corner(ImVec2(body.Max.x - 1.0f, body.Max.y - 1.0f),
+                ImVec2(body.Max.x, body.Max.y), ImVec2(body.Max.x - r, body.Max.y),
+                ImVec2(body.Max.x - r, body.Max.y - r), IM_PI * 0.5f, 0.0f);
+        }
+    }
+
+    // [Hazel] Hidden-tab-bar HexBolt: hit-test on the panel; draw on the frontmost window
+    // in that panel's hierarchy (above BeginChild content) — not the viewport foreground,
+    // so floating/undocked windows that stack above the docked panel still cover it.
+    for (int n = 0; n < dc->Nodes.Data.Size; n++)
+    {
+        ImGuiDockNode* node = (ImGuiDockNode*)dc->Nodes.Data[n].val_p;
+        if (!node || node->LastFrameActive != g.FrameCount || !node->IsVisible || !node->IsLeafNode())
+            continue;
+        if (!node->IsHiddenTabBar() || node->IsNoTabBar())
+            continue;
+        if ((node->MergedFlags & ImGuiDockNodeFlags_NoWindowMenuButton) != 0)
+            continue;
+        if (g.Style.WindowMenuButtonPosition == ImGuiDir_None)
+            continue;
+
+        ImGuiWindow* panel = node->VisibleWindow;
+        if (!panel || !panel->DockIsActive)
+            continue;
+
+        node->HasWindowMenuButton = true;
+
+        ImGuiWindow* backup_window = g.CurrentWindow;
+        SetCurrentWindow(panel);
+        const bool backup_skip = panel->SkipItems;
+        panel->SkipItems = false;
+        panel->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
+
+        PushOverrideID(node->ID);
+        ImRect title_bar_rect, tab_bar_rect;
+        ImVec2 window_menu_button_pos, close_button_pos;
+        DockNodeCalcTabBarLayout(node, &title_bar_rect, &tab_bar_rect, &window_menu_button_pos, &close_button_pos);
+
+        const ImGuiID id = panel->GetID("#COLLAPSE");
+        const ImRect bb(window_menu_button_pos, window_menu_button_pos + ImVec2(g.FontSize, g.FontSize));
+        ItemAdd(bb, id);
+        bool hovered = false, held = false;
+        const bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_FlattenChildren);
+        if (pressed)
+            OpenPopup("#WindowMenu");
+        if (IsItemActive() && IsMouseDragging(0))
+            StartMouseMovingWindowOrNode(panel, node, true);
+
+        // Frontmost covering window within this panel (later / deeper children draw on top).
+        ImGuiWindow* draw_window = panel;
+        {
+            const ImVec2 p = bb.GetCenter();
+            if (IsWindowActiveAndVisible(panel) && panel->Rect().Contains(p))
             {
-                ImVec2 center = ImVec2(body.Max.x - r, body.Max.y - r);
-                dl->PathClear();
-                dl->PathLineTo(ImVec2(body.Max.x, body.Max.y));
-                dl->PathLineTo(ImVec2(body.Max.x - r, body.Max.y));
-                dl->PathArcTo(center, r, IM_PI * 0.5f, 0.0f);
-                dl->PathFillConvex(mask_col);
+                ImGuiWindow* w = panel;
+                for (;;)
+                {
+                    ImGuiWindow* next = NULL;
+                    for (int c = w->DC.ChildWindows.Size - 1; c >= 0; c--)
+                    {
+                        ImGuiWindow* child = w->DC.ChildWindows[c];
+                        if (IsWindowActiveAndVisible(child) && child->Rect().Contains(p))
+                        {
+                            next = child;
+                            break;
+                        }
+                    }
+                    if (!next)
+                        break;
+                    w = next;
+                }
+                draw_window = w;
             }
         }
+
+        ImDrawList* dl = draw_window->DrawList;
+        if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
+        {
+            const ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
+            dl->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
+        }
+        else
+        {
+            RenderArrowDockMenu(dl, bb.Min, g.FontSize, GetColorU32(ImGuiCol_Text));
+        }
+
+        PopID();
+
+        panel->SkipItems = backup_skip;
+        SetCurrentWindow(backup_window);
     }
 }
 
@@ -20165,7 +20369,8 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     if (IsDockNodeTitleBarHighlighted(node, root_node))
         is_focused = true;
 
-    // Hidden tab bar will show a triangle on the upper-left (in Begin)
+    // Hidden / absent tab bar: no tabs drawn. [Hazel] User-hidden (HiddenTabBar without NoTabBar)
+    // keeps the HexBolt window-menu button in its normal position so "Show tab bar" remains reachable.
     if (node->IsHiddenTabBar() || node->IsNoTabBar())
     {
         node->VisibleWindow = (node->Windows.Size > 0) ? node->Windows[0] : NULL;
@@ -20180,6 +20385,45 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
             if (node->TabBar)
                 node->TabBar->VisibleTabId = node->VisibleWindow->TabId;
         }
+
+        const bool show_hexbolt_menu = node->IsHiddenTabBar() && !node->IsNoTabBar()
+            && (node->MergedFlags & ImGuiDockNodeFlags_NoWindowMenuButton) == 0
+            && style.WindowMenuButtonPosition != ImGuiDir_None
+            && host_window != NULL;
+        if (!show_hexbolt_menu)
+            return;
+
+        bool backup_skip_item = host_window->SkipItems;
+        host_window->SkipItems = false;
+        host_window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
+
+        PushOverrideID(node->ID);
+        ImGuiTabBar* tab_bar = node->TabBar;
+        if (tab_bar == NULL)
+        {
+            DockNodeAddTabBar(node);
+            tab_bar = node->TabBar;
+        }
+
+        for (int window_n = 0; window_n < node->Windows.Size; window_n++)
+        {
+            ImGuiWindow* window = node->Windows[window_n];
+            if (TabBarFindTabByID(tab_bar, window->TabId) == NULL)
+                TabBarAddTab(tab_bar, ImGuiTabItemFlags_Unsorted, window);
+        }
+
+        // Ensure DockNodeCalcTabBarLayout places the menu button (HasWindowMenuButton may be stale here).
+        node->HasWindowMenuButton = true;
+
+        if (IsPopupOpen("#WindowMenu"))
+        {
+            DockNodeWindowMenuUpdate(node, tab_bar);
+            is_focused |= node->IsFocused;
+        }
+
+        // HexBolt hit-test + FG draw happen in DockContextEndFrame (above panel content).
+        PopID();
+        host_window->SkipItems = backup_skip_item;
         return;
     }
 
@@ -20498,8 +20742,9 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     ImGuiContext& g = *GImGui;
     ImGuiStyle& style = g.Style;
 
-    const float tab_padding_y = 8.0f;
-    ImRect r = ImRect(node->Pos.x, node->Pos.y, node->Pos.x + node->Size.x, node->Pos.y + g.FontSize + tab_padding_y * 2.0f);
+    // [Hazel] Fixed 28px panel tab/title chrome (1px border draws at the bottom edge).
+    constexpr float k_PanelTabBarHeight = 28.0f;
+    ImRect r = ImRect(node->Pos.x, node->Pos.y, node->Pos.x + node->Size.x, node->Pos.y + k_PanelTabBarHeight);
     if (out_title_rect) { *out_title_rect = r; }
 
     // [Hazel] No left WindowBorderSize / FramePadding inset — first tab flush with tab-bar left edge.
@@ -20931,6 +21176,30 @@ void ImGui::DockNodeTreeMerge(ImGuiContext* ctx, ImGuiDockNode* parent_node, ImG
     }
 }
 
+// [Hazel] Per-window DockingMinSize (via WindowClass) raises the dock-splitter / layout floor for that leaf.
+static float DockNodeGetMinSizeOnAxis(ImGuiDockNode* node, ImGuiAxis axis)
+{
+    ImGuiContext& g = *GImGui;
+    float min_size = g.Style.WindowMinSize[axis];
+    if (!node)
+        return min_size;
+
+    auto consider_window = [&](ImGuiWindow* window)
+    {
+        if (!window)
+            return;
+        const float custom = (&window->WindowClass.DockingMinSize.x)[axis];
+        if (custom > 0.0f)
+            min_size = ImMax(min_size, custom);
+    };
+
+    consider_window(node->VisibleWindow);
+    for (ImGuiWindow* window : node->Windows)
+        consider_window(window);
+
+    return min_size;
+}
+
 // Update Pos/Size for a node hierarchy (don't affect child Windows yet)
 // (Depth-first, Pre-Order)
 void ImGui::DockNodeTreeUpdatePosSize(ImGuiDockNode* node, ImVec2 pos, ImVec2 size, ImGuiDockNode* only_write_to_single_node)
@@ -20965,8 +21234,9 @@ void ImGui::DockNodeTreeUpdatePosSize(ImGuiDockNode* node, ImVec2 pos, ImVec2 si
         const float size_avail = ImMax(size[axis] - spacing, 0.0f);
 
         // Size allocation policy
-        // 1) The first 0..WindowMinSize[axis]*2 are allocated evenly to both windows.
-        const float size_min_each = ImTrunc(ImMin(size_avail, g.Style.WindowMinSize[axis] * 2.0f) * 0.5f);
+        // 1) [Hazel] Reserve each child's own min (style + WindowClass.DockingMinSize).
+        const float size_min_0 = ImMin(size_avail - 1.0f, DockNodeGetMinSizeOnAxis(child_0, axis));
+        const float size_min_1 = ImMin(size_avail - 1.0f, DockNodeGetMinSizeOnAxis(child_1, axis));
 
         // FIXME: Blocks 2) and 3) are essentially doing nearly the same thing.
         // Difference are: write-back to SizeRef; application of a minimum size; rounding before ImTrunc()
@@ -20975,13 +21245,13 @@ void ImGui::DockNodeTreeUpdatePosSize(ImGuiDockNode* node, ImVec2 pos, ImVec2 si
         // 2) Process locked absolute size (during a splitter resize we preserve the child of nodes not touching the splitter edge)
         if (child_0->WantLockSizeOnce && !child_1->WantLockSizeOnce)
         {
-            child_0_size[axis] = child_0->SizeRef[axis] = ImMin(size_avail - 1.0f, child_0->Size[axis]);
+            child_0_size[axis] = child_0->SizeRef[axis] = ImClamp(child_0->Size[axis], size_min_0, size_avail - size_min_1);
             child_1_size[axis] = child_1->SizeRef[axis] = (size_avail - child_0_size[axis]);
             IM_ASSERT(child_0->SizeRef[axis] > 0.0f && child_1->SizeRef[axis] > 0.0f);
         }
         else if (child_1->WantLockSizeOnce && !child_0->WantLockSizeOnce)
         {
-            child_1_size[axis] = child_1->SizeRef[axis] = ImMin(size_avail - 1.0f, child_1->Size[axis]);
+            child_1_size[axis] = child_1->SizeRef[axis] = ImClamp(child_1->Size[axis], size_min_1, size_avail - size_min_0);
             child_0_size[axis] = child_0->SizeRef[axis] = (size_avail - child_1_size[axis]);
             IM_ASSERT(child_0->SizeRef[axis] > 0.0f && child_1->SizeRef[axis] > 0.0f);
         }
@@ -20990,7 +21260,7 @@ void ImGui::DockNodeTreeUpdatePosSize(ImGuiDockNode* node, ImVec2 pos, ImVec2 si
             // FIXME-DOCK: We cannot honor the requested size, so apply ratio.
             // Currently this path will only be taken if code programmatically sets WantLockSizeOnce
             float split_ratio = child_0_size[axis] / (child_0_size[axis] + child_1_size[axis]);
-            child_0_size[axis] = child_0->SizeRef[axis] = ImTrunc(size_avail * split_ratio);
+            child_0_size[axis] = child_0->SizeRef[axis] = ImClamp(ImTrunc(size_avail * split_ratio), size_min_0, size_avail - size_min_1);
             child_1_size[axis] = child_1->SizeRef[axis] = (size_avail - child_0_size[axis]);
             IM_ASSERT(child_0->SizeRef[axis] > 0.0f && child_1->SizeRef[axis] > 0.0f);
         }
@@ -20998,19 +21268,19 @@ void ImGui::DockNodeTreeUpdatePosSize(ImGuiDockNode* node, ImVec2 pos, ImVec2 si
         // 3) If one window is the central node (~ use remaining space, should be made explicit!), use explicit size from the other, and remainder for the central node
         else if (child_0->SizeRef[axis] != 0.0f && child_1->HasCentralNodeChild)
         {
-            child_0_size[axis] = ImMin(size_avail - size_min_each, child_0->SizeRef[axis]);
+            child_0_size[axis] = ImClamp(child_0->SizeRef[axis], size_min_0, size_avail - size_min_1);
             child_1_size[axis] = (size_avail - child_0_size[axis]);
         }
         else if (child_1->SizeRef[axis] != 0.0f && child_0->HasCentralNodeChild)
         {
-            child_1_size[axis] = ImMin(size_avail - size_min_each, child_1->SizeRef[axis]);
+            child_1_size[axis] = ImClamp(child_1->SizeRef[axis], size_min_1, size_avail - size_min_0);
             child_0_size[axis] = (size_avail - child_1_size[axis]);
         }
         else
         {
             // 4) Otherwise distribute according to the relative ratio of each SizeRef value
             float split_ratio = child_0->SizeRef[axis] / (child_0->SizeRef[axis] + child_1->SizeRef[axis]);
-            child_0_size[axis] = ImMax(size_min_each, ImTrunc(size_avail * split_ratio + 0.5f));
+            child_0_size[axis] = ImClamp(ImTrunc(size_avail * split_ratio + 0.5f), size_min_0, size_avail - size_min_1);
             child_1_size[axis] = (size_avail - child_0_size[axis]);
         }
 
@@ -21080,10 +21350,10 @@ void ImGui::DockNodeTreeUpdateSplitter(ImGuiDockNode* node)
 
             // Find resizing limits by gathering list of nodes that are touching the splitter line.
             ImVector<ImGuiDockNode*> touching_nodes[2];
-            float min_size = g.Style.WindowMinSize[axis];
+            // [Hazel] Start from each child's own min (style + WindowClass.DockingMinSize).
             float resize_limits[2];
-            resize_limits[0] = node->ChildNodes[0]->Pos[axis] + min_size;
-            resize_limits[1] = node->ChildNodes[1]->Pos[axis] + node->ChildNodes[1]->Size[axis] - min_size;
+            resize_limits[0] = node->ChildNodes[0]->Pos[axis] + DockNodeGetMinSizeOnAxis(child_0, axis);
+            resize_limits[1] = node->ChildNodes[1]->Pos[axis] + node->ChildNodes[1]->Size[axis] - DockNodeGetMinSizeOnAxis(child_1, axis);
 
             ImGuiID splitter_id = GetID("##Splitter");
             if (g.ActiveId == splitter_id) // Only process when splitter is active
@@ -21091,9 +21361,15 @@ void ImGui::DockNodeTreeUpdateSplitter(ImGuiDockNode* node)
                 DockNodeTreeUpdateSplitterFindTouchingNode(child_0, axis, 1, &touching_nodes[0]);
                 DockNodeTreeUpdateSplitterFindTouchingNode(child_1, axis, 0, &touching_nodes[1]);
                 for (int touching_node_n = 0; touching_node_n < touching_nodes[0].Size; touching_node_n++)
-                    resize_limits[0] = ImMax(resize_limits[0], touching_nodes[0][touching_node_n]->Rect().Min[axis] + min_size);
+                {
+                    ImGuiDockNode* touching = touching_nodes[0][touching_node_n];
+                    resize_limits[0] = ImMax(resize_limits[0], touching->Rect().Min[axis] + DockNodeGetMinSizeOnAxis(touching, axis));
+                }
                 for (int touching_node_n = 0; touching_node_n < touching_nodes[1].Size; touching_node_n++)
-                    resize_limits[1] = ImMin(resize_limits[1], touching_nodes[1][touching_node_n]->Rect().Max[axis] - min_size);
+                {
+                    ImGuiDockNode* touching = touching_nodes[1][touching_node_n];
+                    resize_limits[1] = ImMin(resize_limits[1], touching->Rect().Max[axis] - DockNodeGetMinSizeOnAxis(touching, axis));
+                }
 
                 // [DEBUG] Render touching nodes & limits
                 /*
@@ -22043,10 +22319,8 @@ void ImGui::BeginDockableDragDropSource(ImGuiWindow* window)
     g.LastItemData.ID = window->MoveId;
     window = window->RootWindowDockTree;
     IM_ASSERT((window->Flags & ImGuiWindowFlags_NoDocking) == 0);
-    // LuckyEngine: mirrors the custom tab_padding_y in TabItemCalcSize - without this,
-    // clicks in the lower half of a tall tab fall outside GetFrameHeight() and tear-away
-    // drags never turn into a drag-drop source (no docking overlay until re-grab).
-    const float tab_drag_height = ImMax(GetFrameHeight(), g.FontSize + 8.0f * 2.0f);
+    // LuckyEngine: tear-away hit height must match the fixed 28px panel tab chrome.
+    const float tab_drag_height = ImMax(GetFrameHeight(), 28.0f);
     bool is_drag_docking = (g.IO.ConfigDockingWithShift) || ImRect(0, 0, window->SizeFull.x, tab_drag_height).Contains(g.ActiveIdClickOffset); // FIXME-DOCKING: Need to make this stateful and explicit
     ImGuiDragDropFlags drag_drop_flags = ImGuiDragDropFlags_SourceNoPreviewTooltip | ImGuiDragDropFlags_SourceNoHoldToOpenOthers | ImGuiDragDropFlags_PayloadAutoExpire | ImGuiDragDropFlags_PayloadNoCrossContext | ImGuiDragDropFlags_PayloadNoCrossProcess;
     if (is_drag_docking && BeginDragDropSource(drag_drop_flags))

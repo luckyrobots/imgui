@@ -894,9 +894,14 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
 
+    // [Hazel] Prefer CloseCross texture at a fixed 16x16 when configured.
+    constexpr float k_CloseIconSize = 16.0f;
+    const bool use_texture = (g.IO.TabCloseButtonTexture.GetTexID() != ImTextureID_Invalid);
+    const float button_sz = use_texture ? k_CloseIconSize : g.FontSize;
+
     // Tweak 1: Shrink hit-testing area if button covers an abnormally large proportion of the visible region. That's in order to facilitate moving the window away. (#3825)
     // This may better be applied as a general hit-rect reduction mechanism for all widgets to ensure the area to move window is always accessible?
-    const ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize));
+    const ImRect bb(pos, pos + ImVec2(button_sz, button_sz));
     ImRect bb_interact = bb;
     const float area_to_visible_ratio = window->OuterRectClipped.GetArea() / bb.GetArea();
     if (area_to_visible_ratio < 1.5f)
@@ -913,12 +918,21 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
 
     // Render
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
-    const ImU32 cross_col = (hovered || held) ? GetColorU32(ImGuiCol_Text) : GetColorU32(ImGuiCol_TextDisabled);
-    const ImVec2 cross_center = bb.GetCenter() - ImVec2(0.5f, 0.5f);
-    const float cross_extent = g.FontSize * 0.5f * 0.5f - 1.0f;
-    const float cross_thickness = 1.0f; // FIXME-DPI
-    window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, +cross_extent), cross_center + ImVec2(-cross_extent, -cross_extent), cross_col, cross_thickness);
-    window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, -cross_extent), cross_center + ImVec2(-cross_extent, +cross_extent), cross_col, cross_thickness);
+    if (use_texture)
+    {
+        // Idle 0.3 alpha, full opacity on hover/held.
+        const ImU32 tint = IM_COL32(255, 255, 255, (hovered || held) ? 255 : (int)(0.3f * 255.0f));
+        window->DrawList->AddImage(g.IO.TabCloseButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
+    }
+    else
+    {
+        const ImU32 cross_col = (hovered || held) ? GetColorU32(ImGuiCol_Text) : GetColorU32(ImGuiCol_TextDisabled);
+        const ImVec2 cross_center = bb.GetCenter() - ImVec2(0.5f, 0.5f);
+        const float cross_extent = button_sz * 0.5f * 0.5f - 1.0f;
+        const float cross_thickness = 1.0f; // FIXME-DPI
+        window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, +cross_extent), cross_center + ImVec2(-cross_extent, -cross_extent), cross_col, cross_thickness);
+        window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, -cross_extent), cross_center + ImVec2(-cross_extent, +cross_extent), cross_col, cross_thickness);
+    }
 
     return pressed;
 }
@@ -941,21 +955,20 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     ImU32 text_col = GetColorU32(ImGuiCol_Text);
     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
 
-    if (dock_node)
+    // [Hazel] Prefer HexBolt for both docked tab bars and undocked title bars when configured.
+    if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
     {
-        // [Hazel] Optional custom dock-menu icon (e.g. HexBolt); fallback to stock hamburger arrow.
-        if (g.IO.DockNodeMenuButtonTexture.GetTexID() != ImTextureID_Invalid)
-        {
-            ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
-            window->DrawList->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
-        }
-        else
-        {
-            RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
-        }
+        ImU32 tint = IM_COL32(255, 255, 255, (held || hovered) ? 255 : 220);
+        window->DrawList->AddImage(g.IO.DockNodeMenuButtonTexture, bb.Min, bb.Max, ImVec2(0, 0), ImVec2(1, 1), tint);
+    }
+    else if (dock_node)
+    {
+        RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
     }
     else
+    {
         RenderArrow(window->DrawList, bb.Min, text_col, window->Collapsed ? ImGuiDir_Right : ImGuiDir_Down, 1.0f);
+    }
 
     // Switch to moving the window after mouse is moved beyond the initial drag threshold
     if (IsItemActive() && IsMouseDragging(0))
@@ -982,7 +995,17 @@ ImRect ImGui::GetWindowScrollbarRect(ImGuiWindow* window, ImGuiAxis axis)
     if (axis == ImGuiAxis_X)
         return ImRect(inner_rect.Min.x + border_size, ImMax(outer_rect.Min.y + border_size, outer_rect.Max.y - border_size - scrollbar_size), inner_rect.Max.x - border_size, outer_rect.Max.y - border_size);
     else
-        return ImRect(ImMax(outer_rect.Min.x, outer_rect.Max.x - border_size - scrollbar_size), inner_rect.Min.y + border_top, outer_rect.Max.x - border_size, inner_rect.Max.y - border_size);
+    {
+        // [Hazel] Float the vertical thumb: 4px inset from top, bottom, and right.
+        // ScrollbarSizes.x reserves thumb width + right inset; grab uses style.ScrollbarSize.
+        constexpr float k_ScrollbarEdgeInset = 4.0f;
+        const float grab_w = g.Style.ScrollbarSize;
+        return ImRect(
+            ImMax(outer_rect.Min.x, outer_rect.Max.x - border_size - k_ScrollbarEdgeInset - grab_w),
+            inner_rect.Min.y + border_top + k_ScrollbarEdgeInset,
+            outer_rect.Max.x - border_size - k_ScrollbarEdgeInset,
+            inner_rect.Max.y - border_size - k_ScrollbarEdgeInset);
+    }
 }
 
 void ImGui::Scrollbar(ImGuiAxis axis)
@@ -1834,16 +1857,39 @@ bool ImGui::SplitterBehavior(const ImRect& bb, ImGuiID id, ImGuiAxis axis, float
     }
 
     // Render at new position
-    // [Hazel] Idle dock gaps stay clear (workspace shows through). Hover/active:
-    // 4px rounded fill + 2px inner border in panel colour (#1c1c1c).
+    // [Hazel] Idle dock gaps stay clear (workspace shows through). Hover/drag:
+    // borderless 2px line, inset 12px on each end; #333 on hover, SeparatorActive while dragging.
     const bool show_feedback = held || (hovered && g.HoveredIdTimer >= hover_visibility_delay);
     if (show_feedback)
     {
-        constexpr float k_SplitterRounding = 4.0f;
-        constexpr float k_SplitterInnerBorder = 3.0f;
-        const ImU32 col = GetColorU32(held ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
-        window->DrawList->AddRectFilled(bb_render.Min, bb_render.Max, col, k_SplitterRounding);
-        window->DrawList->AddRect(bb_render.Min, bb_render.Max, IM_COL32(0x1C, 0x1C, 0x1C, 255), k_SplitterRounding, 0, k_SplitterInnerBorder);
+        constexpr float k_LineThickness = 2.0f;
+        constexpr float k_EndInset = 12.0f;
+        ImRect line = bb_render;
+        if (axis == ImGuiAxis_X)
+        {
+            const float len = bb_render.Max.y - bb_render.Min.y;
+            const float inset = ImMin(k_EndInset, ImMax(0.0f, (len - k_LineThickness) * 0.5f));
+            line.Min.y += inset;
+            line.Max.y -= inset;
+            const float mid = (bb_render.Min.x + bb_render.Max.x) * 0.5f;
+            line.Min.x = mid - k_LineThickness * 0.5f;
+            line.Max.x = mid + k_LineThickness * 0.5f;
+        }
+        else
+        {
+            const float len = bb_render.Max.x - bb_render.Min.x;
+            const float inset = ImMin(k_EndInset, ImMax(0.0f, (len - k_LineThickness) * 0.5f));
+            line.Min.x += inset;
+            line.Max.x -= inset;
+            const float mid = (bb_render.Min.y + bb_render.Max.y) * 0.5f;
+            line.Min.y = mid - k_LineThickness * 0.5f;
+            line.Max.y = mid + k_LineThickness * 0.5f;
+        }
+        if (line.Min.x < line.Max.x && line.Min.y < line.Max.y)
+        {
+            const ImU32 col = held ? GetColorU32(ImGuiCol_SeparatorActive) : IM_COL32(0x33, 0x33, 0x33, 255);
+            window->DrawList->AddRectFilled(line.Min, line.Max, col);
+        }
     }
     else if (bg_col & IM_COL32_A_MASK)
     {
@@ -10818,12 +10864,19 @@ ImVec2 ImGui::TabItemCalcSize(const char* label, bool has_close_button_or_unsave
 {
     ImGuiContext& g = *GImGui;
     ImVec2 label_size = CalcTextSize(label, NULL, true);
-    const float tab_padding_y = 8.0f;
-    ImVec2 size = ImVec2(label_size.x + g.Style.FramePadding.x * 2.0f, label_size.y + tab_padding_y * 2.0f);
+    // [Hazel] Tabs fill the fixed 28px panel tab bar (see DockNodeCalcTabBarLayout).
+    // Dynamic width: 10px left + label + 6px + 16px close + 6px right.
+    constexpr float k_PanelTabHeight = 28.0f;
+    constexpr float k_TabPadL = 10.0f;
+    constexpr float k_TabPadBeforeClose = 6.0f;
+    constexpr float k_CloseIconSize = 16.0f;
+    constexpr float k_TabPadR = 6.0f;
+    constexpr float k_TabPadRNoClose = 10.0f;
+    ImVec2 size = ImVec2(k_TabPadL + label_size.x, k_PanelTabHeight);
     if (has_close_button_or_unsaved_marker)
-        size.x += g.Style.FramePadding.x * 2.0f + (g.Style.ItemInnerSpacing.x + g.FontSize); // We use Y intentionally to fit the close button circle.
+        size.x += k_TabPadBeforeClose + k_CloseIconSize + k_TabPadR;
     else
-        size.x += g.Style.FramePadding.x * 2.0f + 1.0f;
+        size.x += k_TabPadRNoClose;
     return ImVec2(ImMin(size.x, TabBarCalcMaxTabWidth()), size.y);
 }
 
@@ -10859,6 +10912,7 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb, 
 {
     ImGuiContext& g = *GImGui;
     ImVec2 label_size = CalcTextSize(label, NULL, true);
+    IM_UNUSED(frame_padding);
 
     if (out_just_closed)
         *out_just_closed = false;
@@ -10868,33 +10922,31 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb, 
     if (bb.GetWidth() <= 1.0f)
         return;
 
-    // In Style V2 we'll have full override of all colors per state (e.g. focused, selected)
-    // But right now if you want to alter text color of tabs this is what you need to do.
-#if 0
-    const float backup_alpha = g.Style.Alpha;
-    if (!is_contents_visible)
-        g.Style.Alpha *= 0.7f;
-#endif
+    // [Hazel] Fixed tab chrome: 10 left | text | 6 | 16px X | 6 right.
+    constexpr float k_TabPadL = 10.0f;
+    constexpr float k_TabPadBeforeClose = 6.0f;
+    constexpr float k_CloseIconSize = 16.0f;
+    constexpr float k_TabPadR = 6.0f;
 
     // Render text label (with clipping + alpha gradient) + unsaved marker
     // Center text vertically within visible tab area (background starts at bb.Min.y + 1.0f)
     float visible_top = bb.Min.y + 1.0f;
     float visible_height = bb.Max.y - visible_top;
     float text_y = visible_top + (visible_height - label_size.y) * 0.5f;
-    // Center text horizontally within the tab
-    float avail_width = bb.GetWidth() - frame_padding.x * 2.0f;
-    float text_offset_x = (avail_width > label_size.x) ? (avail_width - label_size.x) * 0.5f : 0.0f;
-    ImRect text_ellipsis_clip_bb(bb.Min.x + frame_padding.x + text_offset_x, text_y, bb.Max.x - frame_padding.x, bb.Max.y);
+    // Left-aligned text with fixed 10px pad (same dynamic width rules for every tab).
+    ImRect text_ellipsis_clip_bb(bb.Min.x + k_TabPadL, text_y, bb.Max.x - k_TabPadR, bb.Max.y);
 
     // Return clipped state ignoring the close button
     if (out_text_clipped)
     {
         *out_text_clipped = (text_ellipsis_clip_bb.Min.x + label_size.x) > text_ellipsis_clip_bb.Max.x;
-        //draw_list->AddCircle(text_ellipsis_clip_bb.Min, 3.0f, *out_text_clipped ? IM_COL32(255, 0, 0, 255) : IM_COL32(0, 255, 0, 255));
     }
 
-    const float button_sz = g.FontSize;
-    const ImVec2 button_pos(ImMax(bb.Min.x, bb.Max.x - frame_padding.x - button_sz), bb.Min.y + (bb.GetHeight() - button_sz) * 0.5f);
+    const float button_sz = k_CloseIconSize;
+    // Keep X tight to label: 6px after text when tab is ideal-width; when shrunk, pin to right with 6px trailing pad.
+    const float button_x_after_text = bb.Min.x + k_TabPadL + label_size.x + k_TabPadBeforeClose;
+    const float button_x_at_right = bb.Max.x - k_TabPadR - button_sz;
+    const ImVec2 button_pos(ImMax(bb.Min.x, ImMin(button_x_after_text, button_x_at_right)), bb.Min.y + (bb.GetHeight() - button_sz) * 0.5f);
 
     // Close Button & Unsaved Marker
     // We are relying on a subtle and confusing distinction between 'hovered' and 'g.HoveredId' which happens because we are using ImGuiButtonFlags_AllowOverlapMode + SetItemAllowOverlap()
@@ -10932,30 +10984,15 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb, 
             close_button_pressed = true;
     }
 
-    // This is all rather complicated
-    // (the main idea is that because the close button only appears on hover, we don't want it to alter the ellipsis position)
-    // FIXME: if FramePadding is noticeably large, ellipsis_max_x will be wrong here (e.g. #3497), maybe for consistency that parameter of RenderTextEllipsis() shouldn't exist..
+    // Reserve space for close icon + 6px gap so text never runs under the X.
     float ellipsis_max_x = text_ellipsis_clip_bb.Max.x;
     if (close_button_visible || unsaved_marker_visible)
     {
-        const bool visible_without_hover = unsaved_marker_visible || (is_contents_visible ? g.Style.TabCloseButtonMinWidthSelected : g.Style.TabCloseButtonMinWidthUnselected) < 0.0f;
-        if (visible_without_hover)
-        {
-            text_ellipsis_clip_bb.Max.x -= button_sz * 0.90f;
-            ellipsis_max_x -= button_sz * 0.90f;
-        }
-        else
-        {
-            text_ellipsis_clip_bb.Max.x -= button_sz * 1.00f;
-        }
+        text_ellipsis_clip_bb.Max.x = ImMin(text_ellipsis_clip_bb.Max.x, button_pos.x - k_TabPadBeforeClose);
+        ellipsis_max_x = text_ellipsis_clip_bb.Max.x;
     }
     LogSetNextTextDecoration("/", "\\");
     RenderTextEllipsis(draw_list, text_ellipsis_clip_bb.Min, text_ellipsis_clip_bb.Max, ellipsis_max_x, label, NULL, &label_size);
-
-#if 0
-    if (!is_contents_visible)
-        g.Style.Alpha = backup_alpha;
-#endif
 
     if (out_just_closed)
         *out_just_closed = close_button_pressed;
