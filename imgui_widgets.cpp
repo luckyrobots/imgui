@@ -1734,6 +1734,30 @@ void ImGui::Separator()
     if (window->SkipItems)
         return;
 
+    // [Hazel] Popover dividers: 1px white@0.05, 4px pad above/below, edge-to-edge.
+    // Check this window (not RootWindowPopupTree — that walks to the non-popup host for menus).
+    const bool is_popover = ((window->Flags & ImGuiWindowFlags_Popup) != 0 || (window->Flags & ImGuiWindowFlags_ChildMenu) != 0)
+        && (window->Flags & ImGuiWindowFlags_Modal) == 0
+        && (window->Flags & ImGuiWindowFlags_Tooltip) == 0
+        && window->DC.LayoutType == ImGuiLayoutType_Vertical;
+    if (is_popover)
+    {
+        constexpr float k_PadY = 4.0f;
+        constexpr float k_Thickness = 1.0f;
+        constexpr float k_TotalH = k_PadY * 2.0f + k_Thickness;
+        constexpr ImU32 k_DividerCol = IM_COL32(255, 255, 255, 13); // rgba(255,255,255,0.05)
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        const ImVec2 p = window->DC.CursorPos;
+        // Single layout reserve so top pad can't be collapsed by prior item spacing.
+        Dummy(ImVec2(1.0f, k_TotalH));
+        window->DrawList->AddRectFilled(
+            ImVec2(window->Pos.x, p.y + k_PadY),
+            ImVec2(window->Pos.x + window->Size.x, p.y + k_PadY + k_Thickness),
+            k_DividerCol);
+        PopStyleVar();
+        return;
+    }
+
     // Those flags should eventually be configurable by the user
     // FIXME: We cannot g.Style.SeparatorTextBorderSize for thickness as it relates to SeparatorText() which is a decorated separator, not defaulting to 1.0f.
     ImGuiSeparatorFlags flags = (window->DC.LayoutType == ImGuiLayoutType_Horizontal) ? ImGuiSeparatorFlags_Vertical : ImGuiSeparatorFlags_Horizontal;
@@ -7516,7 +7540,9 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
         {
             // Between 1.91.0 and 1.91.4 we made selected Selectable use an arbitrary lerp between _Header and _HeaderHovered. Removed that now. (#8106)
             ImU32 col = GetColorU32((held && highlighted) ? ImGuiCol_HeaderActive : highlighted ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
-            RenderFrame(bb.Min, bb.Max, col, false, 0.0f);
+            // [Hazel] Menubar File/Edit/View… chips use FrameRounding (4px); vertical list selectables stay square.
+            const float rounding = (window->DC.LayoutType == ImGuiLayoutType_Horizontal) ? style.FrameRounding : 0.0f;
+            RenderFrame(bb.Min, bb.Max, col, false, rounding);
         }
         if (g.NavId == id)
         {
@@ -9340,12 +9366,18 @@ bool ImGui::BeginMenuEx(const char* label, const char* icon, bool enabled)
         // Menu inside a regular/vertical menu
         // (In a typical menu window where all items are BeginMenu() or MenuItem() calls, extra_w will always be 0.0f.
         //  Only when they are other items sticking out we're going to add spacing, yet only register minimum width into the layout system.)
+        // [Hazel] Match MenuItemEx popover row chrome (26px / 6px pad).
+        constexpr float k_MenuItemHeight = 26.0f;
+        constexpr float k_MenuItemPadX = 6.0f;
         float icon_w = (icon && icon[0]) ? CalcTextSize(icon, NULL).x : 0.0f;
         float checkmark_w = IM_TRUNC(g.FontSize * 1.20f);
         float min_w = window->DC.MenuColumns.DeclColumns(icon_w, label_size.x, 0.0f, checkmark_w); // Feedback to next frame
+        min_w += k_MenuItemPadX * 2.0f;
         float extra_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
-        ImVec2 text_pos(window->DC.CursorPos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        ImVec2 text_pos(window->DC.CursorPos.x + k_MenuItemPadX, pos.y + (k_MenuItemHeight - label_size.y) * 0.5f);
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, k_MenuItemHeight));
+        PopStyleVar();
         LogSetNextTextDecoration("", ">");
         RenderText(ImVec2(text_pos.x + offsets->OffsetLabel, text_pos.y), label);
         if (icon_w > 0.0f)
@@ -9547,13 +9579,19 @@ bool ImGui::MenuItemEx(const char* label, const char* icon, const char* shortcut
         // Menu item inside a vertical menu
         // (In a typical menu window where all items are BeginMenu() or MenuItem() calls, extra_w will always be 0.0f.
         //  Only when they are other items sticking out we're going to add spacing, yet only register minimum width into the layout system.)
+        // [Hazel] Popover rows: 26px tall, 6px content pad L/R, no inter-item gap.
+        constexpr float k_MenuItemHeight = 26.0f;
+        constexpr float k_MenuItemPadX = 6.0f;
         float icon_w = (icon && icon[0]) ? CalcTextSize(icon, NULL).x : 0.0f;
         float shortcut_w = (shortcut && shortcut[0]) ? CalcTextSize(shortcut, NULL).x : 0.0f;
         float checkmark_w = IM_TRUNC(g.FontSize * 1.20f);
         float min_w = window->DC.MenuColumns.DeclColumns(icon_w, label_size.x, shortcut_w, checkmark_w); // Feedback for next frame
+        min_w += k_MenuItemPadX * 2.0f;
         float stretch_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
-        ImVec2 text_pos(pos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        ImVec2 text_pos(pos.x + k_MenuItemPadX, pos.y + (k_MenuItemHeight - label_size.y) * 0.5f);
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, k_MenuItemHeight));
+        PopStyleVar();
         if (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_Visible)
         {
             RenderText(text_pos + ImVec2(offsets->OffsetLabel, 0.0f), label);

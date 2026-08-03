@@ -8140,6 +8140,9 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         else
             window->WindowBorderSize = ((flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) && !(flags & ImGuiWindowFlags_Modal)) ? style.PopupBorderSize : style.WindowBorderSize;
         window->WindowPadding = style.WindowPadding;
+        // [Hazel] Popover menus: 4px top/bottom padding, flush left/right (items supply 6px content pad).
+        if ((flags & ImGuiWindowFlags_Popup) && !(flags & ImGuiWindowFlags_Modal) && !(flags & ImGuiWindowFlags_Tooltip))
+            window->WindowPadding = ImVec2(0.0f, 4.0f);
         if (!window->DockIsActive && (flags & ImGuiWindowFlags_ChildWindow) && !(flags & ImGuiWindowFlags_Popup) && !(window->ChildFlags & ImGuiChildFlags_AlwaysUseWindowPadding) && window->WindowBorderSize == 0.0f)
             window->WindowPadding = ImVec2(0.0f, (flags & ImGuiWindowFlags_MenuBar) ? style.WindowPadding.y : 0.0f);
 
@@ -20278,16 +20281,15 @@ void ImGui::DockNodeWindowMenuHandler_Default(ImGuiContext* ctx, ImGuiDockNode* 
     }
     else
     {
-        // Display a selectable list of windows in this docking node
+        // Display a list of windows in this docking node.
+        // [Hazel] Use MenuItem (not Selectable) so rows match popover chrome (26px / pad / hover).
         for (int tab_n = 0; tab_n < tab_bar->Tabs.Size; tab_n++)
         {
             ImGuiTabItem* tab = &tab_bar->Tabs[tab_n];
             if (tab->Flags & ImGuiTabItemFlags_Button)
                 continue;
-            if (Selectable(TabBarGetTabName(tab_bar, tab), tab->ID == tab_bar->SelectedTabId))
+            if (MenuItem(TabBarGetTabName(tab_bar, tab), NULL, tab->ID == tab_bar->SelectedTabId))
                 TabBarQueueFocus(tab_bar, tab);
-            SameLine();
-            Text("   ");
         }
     }
 }
