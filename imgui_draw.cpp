@@ -5943,17 +5943,22 @@ void ImGui::RenderBullet(ImDrawList* draw_list, ImVec2 pos, ImU32 col)
 
 void ImGui::RenderCheckMark(ImDrawList* draw_list, ImVec2 pos, ImU32 col, float sz)
 {
-    float thickness = ImMax(sz / 5.0f, 1.0f);
-    sz -= thickness * 0.5f;
-    pos += ImVec2(thickness * 0.25f, thickness * 0.25f);
-
-    float third = sz / 3.0f;
-    float bx = pos.x + third;
-    float by = pos.y + sz - third * 0.5f;
-    draw_list->PathLineTo(ImVec2(bx - third, by - third));
-    draw_list->PathLineTo(ImVec2(bx, by));
-    draw_list->PathLineTo(ImVec2(bx + third * 2.0f, by - third * 2.0f));
-    draw_list->PathStroke(col, 0, thickness);
+    // Filled check matching LuckyEditor/Resources/Editor/Svg/Tick.svg (20x20 viewBox).
+    const float s = sz / 20.0f;
+#define IM_CHECKMARK_P(_x,_y) ImVec2(pos.x + (_x) * s, pos.y + (_y) * s)
+    draw_list->PathClear();
+    draw_list->PathLineTo(IM_CHECKMARK_P(7.75f, 13.1289f));
+    draw_list->PathLineTo(IM_CHECKMARK_P(15.168f, 5.71094f));
+    draw_list->PathBezierCubicCurveTo(IM_CHECKMARK_P(15.4492f, 5.42969f), IM_CHECKMARK_P(15.9414f, 5.42969f), IM_CHECKMARK_P(16.2227f, 5.71094f));
+    draw_list->PathBezierCubicCurveTo(IM_CHECKMARK_P(16.5039f, 6.02734f), IM_CHECKMARK_P(16.5039f, 6.48438f), IM_CHECKMARK_P(16.2227f, 6.76562f));
+    draw_list->PathLineTo(IM_CHECKMARK_P(8.27734f, 14.7109f));
+    draw_list->PathBezierCubicCurveTo(IM_CHECKMARK_P(7.99609f, 15.0273f), IM_CHECKMARK_P(7.50391f, 15.0273f), IM_CHECKMARK_P(7.22266f, 14.7109f));
+    draw_list->PathLineTo(IM_CHECKMARK_P(4.09375f, 11.582f));
+    draw_list->PathBezierCubicCurveTo(IM_CHECKMARK_P(3.8125f, 11.3008f), IM_CHECKMARK_P(3.8125f, 10.8086f), IM_CHECKMARK_P(4.09375f, 10.5273f));
+    draw_list->PathBezierCubicCurveTo(IM_CHECKMARK_P(4.375f, 10.2461f), IM_CHECKMARK_P(4.86719f, 10.2461f), IM_CHECKMARK_P(5.14844f, 10.5273f));
+    draw_list->PathLineTo(IM_CHECKMARK_P(7.75f, 13.1289f));
+#undef IM_CHECKMARK_P
+    draw_list->PathFillConcave(col);
 }
 
 // Render an arrow. 'pos' is position of the arrow tip. half_sz.x is length from base to tip. half_sz.y is length on each side.
