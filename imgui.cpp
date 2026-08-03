@@ -5037,7 +5037,7 @@ bool ImGui::ItemHoverable(const ImRect& bb, ImGuiID id, ImGuiItemFlags item_flag
 
     // [Hazel] Hidden-tab-bar HexBolt owns the top-right menu rect — don't let panel
     // content (e.g. File Tree selection rows) steal hover/clicks underneath it.
-    // Rect math mirrors DockNodeCalcTabBarLayout (28px chrome, right menu + 2px nudge).
+    // Rect math mirrors DockNodeCalcTabBarLayout (28px chrome, FontSize+4 menu + 2px nudge).
     if (window->DockIsActive && window->DockNode
         && window->DockNode->IsHiddenTabBar() && !window->DockNode->IsNoTabBar()
         && (window->DockNode->MergedFlags & ImGuiDockNodeFlags_NoWindowMenuButton) == 0
@@ -5046,13 +5046,14 @@ bool ImGui::ItemHoverable(const ImRect& bb, ImGuiID id, ImGuiItemFlags item_flag
         ImGuiDockNode* node = window->DockNode;
         constexpr float k_PanelTabBarHeight = 28.0f;
         constexpr float k_MenuButtonNudgeX = 2.0f;
-        const float button_sz = g.FontSize;
-        const float button_y = node->Pos.y + (k_PanelTabBarHeight - button_sz) * 0.5f;
+        const float menu_button_sz = g.FontSize + 4.0f;
+        const float close_button_sz = g.FontSize;
+        const float button_y = node->Pos.y + (k_PanelTabBarHeight - menu_button_sz) * 0.5f;
         float right = node->Pos.x + node->Size.x - g.Style.WindowBorderSize - g.Style.FramePadding.x;
         if (node->HasCloseButton)
-            right -= button_sz + g.Style.ItemInnerSpacing.x;
-        const ImVec2 menu_pos(right - button_sz - k_MenuButtonNudgeX, button_y);
-        ImRect hex_bb(menu_pos, menu_pos + ImVec2(button_sz, button_sz));
+            right -= close_button_sz + g.Style.ItemInnerSpacing.x;
+        const ImVec2 menu_pos(right - menu_button_sz - k_MenuButtonNudgeX, button_y);
+        ImRect hex_bb(menu_pos, menu_pos + ImVec2(menu_button_sz, menu_button_sz));
         hex_bb.Expand(3.0f);
         if (hex_bb.Contains(g.IO.MousePos) && id != DockNodeGetWindowMenuButtonId(node))
             return false;
@@ -7660,7 +7661,8 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     float pad_r = style.FramePadding.x;
     const bool use_close_texture = (g.IO.TabCloseButtonTexture.GetTexID() != ImTextureID_Invalid);
     const float close_sz = use_close_texture ? k_CloseIconSize : g.FontSize;
-    const float collapse_sz = g.FontSize;
+    // [Hazel] Floating title-bar hamburger is FontSize + 4px.
+    const float collapse_sz = g.FontSize + 4.0f;
     // [Hazel] Vertically center collapse/close in the fixed 28px title bar.
     const float close_button_y = title_bar_rect.Min.y + (title_bar_rect.GetHeight() - close_sz) * 0.5f;
     const float collapse_button_y = title_bar_rect.Min.y + (title_bar_rect.GetHeight() - collapse_sz) * 0.5f;
@@ -18895,7 +18897,9 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
         DockNodeCalcTabBarLayout(node, &title_bar_rect, &tab_bar_rect, &window_menu_button_pos, &close_button_pos);
 
         const ImGuiID id = panel->GetID("#COLLAPSE");
-        const ImRect bb(window_menu_button_pos, window_menu_button_pos + ImVec2(g.FontSize, g.FontSize));
+        // [Hazel] Hidden-tab-bar hamburger is FontSize + 4px.
+        const float menu_button_sz = g.FontSize + 4.0f;
+        const ImRect bb(window_menu_button_pos, window_menu_button_pos + ImVec2(menu_button_sz, menu_button_sz));
         ItemAdd(bb, id);
         bool hovered = false, held = false;
         const bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_FlattenChildren);
@@ -18940,7 +18944,7 @@ void ImGui::DockContextEndFrame(ImGuiContext* ctx)
         }
         else
         {
-            RenderArrowDockMenu(dl, bb.Min, g.FontSize, GetColorU32(ImGuiCol_Text));
+            RenderArrowDockMenu(dl, bb.Min, menu_button_sz, GetColorU32(ImGuiCol_Text));
         }
 
         PopID();
@@ -20484,7 +20488,7 @@ static void ImGui::DockNodeUpdateTabBar(ImGuiDockNode* node, ImGuiWindow* host_w
     if (is_focused)
         node->LastFrameFocused = g.FrameCount;
     ImU32 title_bar_col = GetColorU32(host_window->Collapsed ? ImGuiCol_TitleBgCollapsed : is_focused ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBg);
-    // [Hazel] Tab-bar fill uses WindowRounding (12); individual tabs use TabRounding (6).
+    // [Hazel] Tab-bar fill and individual tabs share panelCornerRounding (see Colors::Theme).
     host_window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, style.WindowRounding, ImDrawFlags_RoundCornersTop);
 
     // Docking/Collapse button
@@ -20751,25 +20755,28 @@ static void ImGui::DockNodeCalcTabBarLayout(const ImGuiDockNode* node, ImRect* o
     // [Hazel] No left WindowBorderSize / FramePadding inset — first tab flush with tab-bar left edge.
     r.Max.x -= style.WindowBorderSize;
 
-    float button_sz = g.FontSize;
-    float button_y = r.Min.y + (r.GetHeight() - button_sz) * 0.5f;
+    // [Hazel] Hamburger / HexBolt is FontSize + 4px; close stays FontSize.
+    const float menu_button_sz = g.FontSize + 4.0f;
+    const float close_button_sz = g.FontSize;
+    float button_y = r.Min.y + (r.GetHeight() - menu_button_sz) * 0.5f;
     r.Max.x -= style.FramePadding.x;
     ImVec2 window_menu_button_pos = ImVec2(r.Min.x, button_y);
     if (node->HasCloseButton)
     {
-        if (out_close_button_pos) *out_close_button_pos = ImVec2(r.Max.x - button_sz, button_y);
-        r.Max.x -= button_sz + style.ItemInnerSpacing.x;
+        const float close_y = r.Min.y + (r.GetHeight() - close_button_sz) * 0.5f;
+        if (out_close_button_pos) *out_close_button_pos = ImVec2(r.Max.x - close_button_sz, close_y);
+        r.Max.x -= close_button_sz + style.ItemInnerSpacing.x;
     }
     if (node->HasWindowMenuButton && style.WindowMenuButtonPosition == ImGuiDir_Left)
     {
-        r.Min.x += button_sz + style.FramePadding.x;
+        r.Min.x += menu_button_sz + style.FramePadding.x;
     }
     else if (node->HasWindowMenuButton && style.WindowMenuButtonPosition == ImGuiDir_Right)
     {
         // [Hazel] Nudge dock menu button (HexBolt) 2px left.
         constexpr float k_MenuButtonNudgeX = 2.0f;
-        window_menu_button_pos = ImVec2(r.Max.x - button_sz - k_MenuButtonNudgeX, button_y);
-        r.Max.x -= button_sz + k_MenuButtonNudgeX + style.ItemInnerSpacing.x;
+        window_menu_button_pos = ImVec2(r.Max.x - menu_button_sz - k_MenuButtonNudgeX, button_y);
+        r.Max.x -= menu_button_sz + k_MenuButtonNudgeX + style.ItemInnerSpacing.x;
     }
     if (out_tab_bar_rect) { *out_tab_bar_rect = r; }
     if (out_window_menu_button_pos) { *out_window_menu_button_pos = window_menu_button_pos; }

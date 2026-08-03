@@ -943,7 +943,9 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
 
-    ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize));
+    // [Hazel] Dock/window menu (hamburger) is FontSize + 4px.
+    const float button_sz = g.FontSize + 4.0f;
+    ImRect bb(pos, pos + ImVec2(button_sz, button_sz));
     bool is_clipped = !ItemAdd(bb, id);
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_None);
@@ -964,7 +966,7 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     }
     else if (dock_node)
     {
-        RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
+        RenderArrowDockMenu(window->DrawList, bb.Min, button_sz, text_col);
     }
     else
     {
